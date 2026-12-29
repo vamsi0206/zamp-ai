@@ -1,0 +1,7 @@
+google-genai
+tavily-python
+rank-bm25
+numpy
+python-dotenv
+streamlit
+supabase
