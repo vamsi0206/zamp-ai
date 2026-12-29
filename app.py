@@ -7,6 +7,14 @@ from draft import make_draft
 from facts import check, extract, news
 from hybrid import hybrid_rank, search
 
+import os
+
+try:
+    for key, value in st.secrets.items():
+        if isinstance(value, str):
+            os.environ[key] = value
+except Exception:
+    pass  # no secrets file on your laptop; .env is used there
 
 def run(name, company, offering, note, override, confirmed):
     data = {"name": name, "company": company, "offering": offering}
