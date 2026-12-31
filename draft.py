@@ -92,7 +92,10 @@ EMAIL: {draft.body}""", Verdict)
     problems = []
     for sentence in (verdict.unsupported if hook else []):
         words = " ".join(re.findall(r"\w+", sentence.lower()))
-        if words and words in body:
+        # questions and lines about our own offer are not claims about the prospect
+        ours = sentence.strip().endswith("?") or words.startswith(
+            ("we ", "our ", "happy to ", "let me ", "would "))
+        if words and words in body and not ours:
             problems.append(f"not supported by the source: {sentence}")
     if extra:
         problems.append(f"numbers not in the source: {', '.join(extra)}")
