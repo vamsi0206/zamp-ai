@@ -1,55 +1,61 @@
 import json
+from datetime import date, timedelta
 
 import streamlit as st
 
 import store
 from draft import make_draft
-from facts import check, extract, news
+from facts import check, extract, news, plan
 from hybrid import hybrid_rank, search
 
-import os
-
-try:
-    for key, value in st.secrets.items():
-        if isinstance(value, str):
-            os.environ[key] = value
-except Exception:
-    pass  # no secrets file on your laptop; .env is used there
 
 def run(name, company, offering, note, override, confirmed):
-    data = {"name": name, "company": company, "offering": offering}
+    data = {"name": name, "company": company, "offering": offering,
+            "title": st.session_state.get("title", "").strip()}
     with st.status("Researching...", expanded=True) as box:
-        st.write("1. Searching the web")
-        chunks = search([
-            f"{company} expansion OR funding OR acquisition news",
-            f"{company} hiring accounts payable finance team",
-            f"{company} new warehouses OR stores OR suppliers",
-            f"{name} {company} interview OR podcast OR post",
-            f"{company} new facility announcement",
-            f"{company} sells {offering}",
-        ]) + news(company)
-        pages = {c["url"]: c for c in chunks}
-        chunks = [c for c in pages.values() if company.lower() in c["text"].lower() and "/topic/" not in c["url"]]
-        st.write(f"2. Ranking {len(chunks)} pages that mention {company}")
-        top = hybrid_rank(f"{company} {name}: signs they need {offering}", chunks, top_n=12)
-        if note.strip():
-            top.append({"url": "https://pasted-by-rep/note", "text": note})
-        data["searched"] = [c["url"] for c in top]
-        kept, rejected, relationship = [], [], "unclear"
-        if top:
-            st.write("3. Extracting and checking facts")
+        def keep(found):
+            unique = {c["url"]: c for c in found}
+            return [c for c in unique.values()
+                    if company.lower() in c["text"].lower() and "/topic/" not in c["url"]]
+
+        def analyse(chunks):
+            top = hybrid_rank(f"{company} {name} {data['title']}: signs they need {offering}",
+                              chunks, top_n=12)
+            if note.strip():
+                top.append({"url": "https://pasted-by-rep/note", "text": note})
+            data["searched"] = [c["url"] for c in top]
+            if not top:
+                return [], [], "unclear"
             research = extract(name, company, offering, top)
-            kept, rejected = check(research, top)
-            relationship = research.relationship
             data["competitor_quote"] = research.competitor_quote
             data["person_quote"] = research.person_quote
+            return (*check(research, top), research.relationship)
+
+        st.write("1. Planning searches")
+        queries = [
+            f"{company} expansion OR funding OR acquisition news",
+            f"{company} hiring accounts payable finance team",
+            f"{name} {company} interview OR podcast OR post",
+            f"{company} sells {offering}",
+        ] + plan(name, company, data["title"], offering)
+        st.write("2. Searching the web")
+        chunks = keep(search(queries) + news(company))
+        st.write(f"3. Ranking {len(chunks)} pages, then checking facts")
+        kept, rejected, relationship = analyse(chunks)
+
+        if not kept and relationship != "competitor":
+            st.write("4. No good hook yet, searching once more")
+            more = plan(name, company, data["title"], offering, retry=True)
+            if more:
+                chunks = keep(chunks + search(more))
+                kept, rejected, relationship = analyse(chunks)
         data.update(facts=kept, rejected=rejected, relationship=relationship)
         if relationship == "competitor" and not override:
             status = "stopped: competitor"
         elif not data.get("person_quote") and not confirmed:
             status = "stopped: person not confirmed"
         else:
-            st.write("4. Writing and verifying the draft")
+            st.write("Writing and verifying the draft")
             draft, hook, problems = make_draft(data)
             data.update(subject=draft.subject, body=draft.body, why=draft.why,
                         hook=hook, problems=problems)
@@ -100,6 +106,10 @@ def show(run_id, place="new"):
             st.write(data["hook"]["fact"])
             st.caption(f"“{data['hook']['quote']}”")
             st.write(data["hook"]["url"])
+            when = data["hook"].get("date")
+            st.caption(f"Date: {when or 'unknown'}")
+            if not when or when >= str(date.today() - timedelta(days=1)):
+                st.warning("The date may be wrong or only a page update. Open the link.")
         else:
             st.info("No strong hook found. This is a general draft.")
         st.write("Why:", data["why"])
@@ -118,6 +128,7 @@ new_tab, history_tab = st.tabs(["New run", "History"])
 with new_tab:
     name = st.text_input("Person (who you are emailing)", placeholder="e.g. Shashank Kumar")
     company = st.text_input("Company (where they work)", placeholder="e.g. RazorpayX")
+    st.text_input("Job title (optional)", placeholder="e.g. Founder and CEO", key="title")
     offering = st.text_input("What you sell", "invoice processing automation for accounts payable teams")
     note = st.text_area("Optional: paste a post or article text")
     override = st.checkbox("Draft even if flagged as a competitor")

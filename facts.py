@@ -2,6 +2,7 @@ import json
 import os
 import re
 from datetime import date
+from email.utils import parsedate_to_datetime
 from typing import Literal
 
 from dotenv import load_dotenv
@@ -39,13 +40,34 @@ def normal(text):
     return " ".join(re.findall(r"\w+", text.lower()))
 
 
+class Plan(BaseModel):
+    queries: list[str]
+
+
+def plan(name, company, title, offering, retry=False):
+    """The light model writes searches. An empty list if it fails."""
+    goal = ("The first searches found no good hook. Try different angles." if retry
+            else "Cover the person's own interviews or posts, job openings and growth.")
+    try:
+        client = genai.Client()
+        reply = client.models.generate_content(
+            model=LIGHT_MODEL,
+            contents=f"Write 3 short web searches to research {name} ({title or 'role unknown'}) "
+                     f"at {company}. We sell {offering}. {goal} Include the company name in each.",
+            config={"response_mime_type": "application/json", "response_schema": Plan})
+        return reply.parsed.queries[:3]
+    except Exception:
+        return []
+
+
 def news(company):
     """Recent news only. These results carry a publish date."""
     tavily = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
     results = tavily.search(company, topic="news", time_range="month",
                             max_results=10)["results"]
     return [{"url": r["url"], "text": f"{r['title']}. Published "
-             f"{r.get('published_date', 'unknown')}. {r['content']}"} for r in results]
+             f"{r.get('published_date', 'unknown')}. {r['content']}",
+             "published": r.get("published_date")} for r in results]
 
 
 def extract(name, company, offering, chunks):
@@ -111,8 +133,14 @@ def check(research, chunks):
         else:
             item["url"] = chunks[f.source]["url"]
             item["source_text"] = chunks[f.source]["text"]
+            # never trust a date written by the model: use the search tool's date
             try:
-                age = (date.today() - date.fromisoformat(f.date)).days
+                published = parsedate_to_datetime(chunks[f.source].get("published")).date()
+            except (TypeError, ValueError):
+                published = None
+            item["date"] = str(published or "")
+            try:
+                age = (date.today() - date.fromisoformat(item["date"])).days
                 if age > 183:
                     problem = "older than 6 months"
             except ValueError:
